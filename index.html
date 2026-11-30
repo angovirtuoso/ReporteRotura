@@ -361,6 +361,8 @@
       .badge{white-space:normal}
     }
 
+    .pdf-table td { overflow-wrap:anywhere; }
+    .pdf-box, .pdf-table tr, .signature-grid tr { break-inside:avoid; page-break-inside:avoid; }
     @media print{
       body{
         background:#fff;
@@ -398,7 +400,7 @@
             <p>Captura interna para generar PDF de reporte con evidencia fotográfica y cálculo automático de kilogramos.</p>
           </div>
         </div>
-        <div class="badge">Versión HTML para captura y generación de PDF</div>
+        <div class="badge">Captura de roturas · registro único y PDF independiente</div>
       </div>
 
       <div class="content">
@@ -513,6 +515,42 @@
             </div>
           </div>
 
+          <div class="grid g-3" style="margin-top:14px;">
+            <div class="field">
+              <label for="tipoCliente">Tipo de cliente *</label>
+              <select id="tipoCliente" required>
+                <option value="">Seleccionar</option>
+                <option value="Interno">Interno</option>
+                <option value="Externo">Externo</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cliente">Cliente *</label>
+              <select id="cliente" required><option value="">Primero selecciona el tipo de cliente</option></select>
+            </div>
+            <div class="field" id="otroClienteWrap" style="display:none;">
+              <label for="otroCliente">Nombre del cliente externo *</label>
+              <input id="otroCliente" type="text" placeholder="Razón social / nombre del cliente" maxlength="160" />
+            </div>
+          </div>
+          <div class="grid g-4" style="margin-top:14px;">
+            <div class="field">
+              <label for="oc">OC / OCM / OCP</label>
+              <input id="oc" type="text" placeholder="Ej. OCM 18" maxlength="120" />
+            </div>
+            <div class="field">
+              <label for="factura">Factura</label>
+              <input id="factura" type="text" placeholder="Número de factura" maxlength="160" />
+            </div>
+            <div class="field">
+              <label for="pedido">Pedido del cliente</label>
+              <input id="pedido" type="text" placeholder="Ej. 449080331" maxlength="160" />
+            </div>
+            <div class="field">
+              <label for="foliosEtiquetas">Folios de etiquetas</label>
+              <textarea id="foliosEtiquetas" placeholder="Uno o varios folios; separados por coma o salto de línea" rows="2" maxlength="1600"></textarea>
+            </div>
+          </div>
           <div class="grid g-4" style="margin-top:14px;">
             <div class="field">
               <label for="ancho">Ancho del producto (mm)</label>
@@ -578,7 +616,7 @@
           <button class="btn-secondary" id="btnClear">Limpiar formato</button>
           <button class="btn-danger" id="btnDemo">Cargar ejemplo</button>
         </div>
-        <div class="hint" style="margin-top:10px;">Primero guarda el registro y después imprime el PDF. Si no cambias los datos, puedes reimprimir sin generar otro folio.</div>
+        <div class="hint" id="estadoRegistro" role="status" aria-live="polite" style="margin-top:10px;">Primero guarda el registro y después imprime el PDF. Una vez guardado, para una nueva incidencia utiliza «Limpiar formato».</div>
       </div>
     </div>
   </div>
@@ -676,6 +714,15 @@
     </div>
 
     <div class="pdf-box">
+      <div class="pdf-box-title">Cliente y referencias documentales</div>
+      <table class="pdf-table">
+        <tr><th>Tipo de cliente</th><td id="p_tipoCliente"></td><th>Cliente</th><td id="p_cliente"></td></tr>
+        <tr><th>OC / OCM / OCP</th><td id="p_oc"></td><th>Factura</th><td id="p_factura"></td></tr>
+        <tr><th>Pedido</th><td id="p_pedido"></td><th>Folios de etiquetas</th><td id="p_foliosEtiquetas" style="white-space:pre-wrap;overflow-wrap:anywhere;"></td></tr>
+      </table>
+    </div>
+
+    <div class="pdf-box">
       <div class="pdf-box-title">Causa declarada de la rotura</div>
       <div id="p_causa" class="small"></div>
     </div>
@@ -723,452 +770,294 @@
   </div>
 
   <script>
-    const $ = (id) => document.getElementById(id);
-
-    const fieldsForCalc = ["cantidad","ancho","alto","espesor"];
-    const dayNames = ["Domingo","Lunes","Martes","Miércoles","Jueves","Viernes","Sábado"];
-    let photosData = [];
+    const $ = id => document.getElementById(id);
     const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxZ0fgI4-BXGrFcEDCdaxDoIV2oPeVoS5OfG1k6SZMHY07yHTWCG5nhpxyGKiCbu03a8g/exec";
-    let isGeneratingPdf = false;
-    let isSavingRecord = false;
-    let folioAsignadoActual = "";
-    const CACHE_KEY = "prodiesa_rotura_registro_actual";
+    const STORAGE_KEY = "prodiesa_rotura_draft_v13";
+    const CLIENTES_INTERNOS = ["Procesados", "Tiendas", "Planta 2"];
+    const CLIENTES_EXTERNOS = ["Maquila Vitro", "Otro cliente externo"];
+    const dayNames = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+    const fieldsForCalc = ["cantidad", "ancho", "alto", "espesor"];
+    const inputIds = [
+      "fechaEvento", "horaEvento", "lugar", "area", "ubicacion", "turno",
+      "operador", "prodResponsable", "calidadResponsable", "departamento",
+      "tipoInventario", "material", "modelo", "cantidad", "unidadCantidad",
+      "ancho", "alto", "espesor", "causa", "descripcion", "tipoCliente", "cliente",
+      "otroCliente", "oc", "factura", "pedido", "foliosEtiquetas"
+    ];
+    let photosData = [];
+    let busySaving = false;
+    let printing = false;
+    let printFallbackTimer = null;
+    let draft = null;
 
-    function formatNumber(value, decimals=3){
-      if (isNaN(value) || value === null) return "";
-      return Number(value).toLocaleString("es-MX", {minimumFractionDigits:decimals, maximumFractionDigits:decimals});
+    const text = id => String($(id)?.value || "").trim();
+    const safe = value => String(value || "")
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+    const number = value => Number(String(value || "").replace(/,/g, "")) || 0;
+    const formatNumber = (n, decimals) => Number.isFinite(n) ? n.toFixed(decimals) : "";
+
+    function createUuid() {
+      if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+      return `rot-${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
     }
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    function formatDateForDisplay(isoDate){
-      if(!isoDate) return "";
-      const [y,m,d] = isoDate.split("-");
-      return `${d}/${m}/${y}`;
+    function persist() {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(draft)); }
+      catch (err) { console.warn("No se pudo guardar estado local", err); }
     }
-
-    async function solicitarFolioOficial() {
-      const payload = {
-        fechaEvento: $("fechaEvento").value,
-        horaEvento: $("horaEvento").value,
-        diaSemana: $("diaSemana").value,
-        lugar: $("lugar").value,
-        area: $("area").value,
-        turno: $("turno").value,
-        operador: $("operador").value,
-        prodResponsable: $("prodResponsable").value,
-        calidadResponsable: $("calidadResponsable").value,
-        departamento: $("departamento").value,
-        tipoInventario: $("tipoInventario").value,
-        material: $("material").value,
-        modelo: $("modelo").value,
-        cantidad: $("cantidad").value,
-        unidadCantidad: $("unidadCantidad").value,
-        ancho: $("ancho").value,
-        alto: $("alto").value,
-        espesor: $("espesor").value,
-        m2Totales: $("m2Totales").value,
-        kgTotales: $("kgTotales").value,
-        causa: $("causa").value,
-        descripcion: $("descripcion").value
-      };
-
-      const response = await fetch(APPS_SCRIPT_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "text/plain;charset=utf-8"
-        },
-        body: JSON.stringify(payload)
-      });
-
-      const result = await response.json();
-
-      if (!result.ok) {
-        throw new Error(result.error || "No fue posible registrar la incidencia.");
+    function loadStored() {
+      try { const v = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+        return v && v.id && v.fields ? v : null;
+      } catch(err) { return null; }
+    }
+    function newDraft() {
+      draft = { id: createUuid(), status: "draft", folio: "", fields: {}, createdAt: Date.now() };
+      persist();
+    }
+    function getFields() {
+      return Object.fromEntries(inputIds.map(id => [id, $(id)?.value ?? ""]));
+    }
+    function restoreFields(fields) {
+      inputIds.filter(x => x !== "cliente").forEach(id => { if ($(id)) $(id).value = fields[id] ?? ""; });
+      updateClientOptions(fields.cliente || "");
+      $("cliente").value = fields.cliente || "";
+      toggleOtherClient();
+      updateDay(); calculate();
+    }
+    function updateDay() {
+      const v = text("fechaEvento");
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) { $("diaSemana").value = ""; return; }
+      const [yy, mm, dd] = v.split("-").map(Number);
+      $("diaSemana").value = dayNames[new Date(yy, mm - 1, dd, 12).getDay()];
+    }
+    function calculate() {
+      const m2 = number(text("cantidad")) * number(text("ancho")) * number(text("alto")) / 1e6;
+      const kg = m2 * number(text("espesor")) * 2.5;
+      $("m2Totales").value = formatNumber(m2, 4);
+      $("kgTotales").value = formatNumber(kg, 3);
+    }
+    function updateClientOptions(selected="") {
+      const sel = $("cliente");
+      const arr = text("tipoCliente") === "Interno" ? CLIENTES_INTERNOS :
+                  text("tipoCliente") === "Externo" ? CLIENTES_EXTERNOS : [];
+      sel.innerHTML = '<option value="">Seleccionar</option>' + arr.map(name => `<option value="${safe(name)}">${safe(name)}</option>`).join("");
+      if (arr.includes(selected)) sel.value = selected;
+      toggleOtherClient();
+    }
+    function toggleOtherClient() {
+      const visible = text("tipoCliente") === "Externo" && text("cliente") === "Otro cliente externo";
+      $("otroClienteWrap").style.display = visible ? "flex" : "none";
+      $("otroCliente").required = visible;
+    }
+    function clientName() {
+      return text("cliente") === "Otro cliente externo" ? text("otroCliente") : text("cliente");
+    }
+    function stateMessage(value) { $("estadoRegistro").textContent = value; }
+    function setReadOnlySaved(isSaved) {
+      inputIds.forEach(id => { if ($(id)) $(id).disabled = isSaved; });
+      // Permitir volver a adjuntar fotos para reimpresiones; no modifica el registro guardado.
+      $("fotos").disabled = busySaving;
+      $("btnSave").disabled = isSaved || busySaving;
+      $("btnClear").disabled = busySaving;
+      $("btnDemo").disabled = busySaving || isSaved;
+      $("folio").value = isSaved ? draft.folio : "";
+      if (isSaved) stateMessage(`Registro ${draft.folio} guardado. Puedes imprimirlo nuevamente cuando lo necesites. Para otro reporte usa «Limpiar formato».`);
+      else stateMessage("Primero guarda el registro y después imprime el PDF. Solo se genera un folio por reporte.");
+    }
+    function onEdit() {
+      if (draft?.status === "saved") return;
+      draft.fields = getFields();
+      persist();
+    }
+    function validate() {
+      updateDay(); calculate();
+      const mandatory = [
+        ["fechaEvento", "Fecha del evento"], ["horaEvento", "Hora del evento"],
+        ["lugar", "Lugar"], ["area", "Área / Proceso"], ["turno", "Turno"],
+        ["operador", "Responsable Operador"], ["prodResponsable", "Responsable de Producción"],
+        ["calidadResponsable", "Responsable de Calidad"], ["departamento", "Departamento responsable"],
+        ["material", "Material"], ["modelo", "Modelo / Código"],
+        ["tipoInventario", "Tipo de inventario"], ["tipoCliente", "Tipo de cliente"],
+        ["cliente", "Cliente"], ["causa", "Causa de la rotura"]
+      ];
+      for (const [id, label] of mandatory) if (!text(id)) { $(id).focus(); throw Error(`Falta capturar: ${label}.`); }
+      if (text("cliente") === "Otro cliente externo" && !text("otroCliente")) {
+        $("otroCliente").focus(); throw Error("Escribe el nombre del cliente externo.");
       }
-
-      return result.folio;
+      if (!["Interno", "Externo"].includes(text("tipoCliente"))) throw Error("Tipo de cliente no válido.");
+      if (!Number.isInteger(number(text("cantidad"))) || number(text("cantidad")) <= 0)
+        throw Error("La cantidad debe ser un número entero mayor a cero.");
+      for (const id of ["ancho", "alto", "espesor"]) if (number(text(id)) <= 0) throw Error(`Falta una medida válida: ${id}.`);
+      if (number(text("kgTotales")) <= 0) throw Error("El cálculo de peso debe ser mayor a cero.");
     }
-
-    function getDayName(isoDate){
-      if(!isoDate) return "";
-      const dt = new Date(isoDate + "T12:00:00");
-      const day = dayNames[dt.getDay()] || "";
-      return day === "Domingo" ? "" : day;
-    }
-
-    function updateDay(){
-      $("diaSemana").value = getDayName($("fechaEvento").value);
-    }
-
-    function convertMmToMeters(value){
-      const v = parseFloat(value || 0);
-      return v / 1000;
-    }
-
-function calculate(){
-      const cantidad = parseFloat($("cantidad").value || 0);
-      const anchoM = convertMmToMeters($("ancho").value);
-      const altoM = convertMmToMeters($("alto").value);
-      const espesor = parseFloat($("espesor").value || 0);
-
-      const m2Totales = cantidad * anchoM * altoM;
-      const kgTotales = m2Totales * 2.5 * espesor;
-
-      $("m2Totales").value = formatNumber(m2Totales, 4);
-      $("kgTotales").value = formatNumber(kgTotales, 3);
-    }
-
-    function marcarCambioEnFormulario(){
-      folioAsignadoActual = "";
-      if ($("folio")) $("folio").value = "";
-      localStorage.removeItem(CACHE_KEY);
-    }
-
-    function obtenerPayloadRegistro(){
+    function payload() {
       return {
-        fechaEvento: $("fechaEvento").value,
-        horaEvento: $("horaEvento").value,
-        diaSemana: $("diaSemana").value,
-        lugar: $("lugar").value,
-        area: $("area").value,
-        ubicacion: $("ubicacion").value,
-        turno: $("turno").value,
-        operador: $("operador").value,
-        prodResponsable: $("prodResponsable").value,
-        calidadResponsable: $("calidadResponsable").value,
-        departamento: $("departamento").value,
-        tipoInventario: $("tipoInventario").value,
-        material: $("material").value,
-        modelo: $("modelo").value,
-        cantidad: $("cantidad").value,
-        unidadCantidad: $("unidadCantidad").value,
-        ancho: $("ancho").value,
-        alto: $("alto").value,
-        espesor: $("espesor").value,
-        m2Totales: $("m2Totales").value,
-        kgTotales: $("kgTotales").value,
-        causa: $("causa").value,
-        descripcion: $("descripcion").value
+        requestId: draft.id,
+        fechaEvento: text("fechaEvento"), horaEvento: text("horaEvento"), diaSemana: text("diaSemana"),
+        lugar: text("lugar"), area: text("area"), turno: text("turno"),
+        operador: text("operador"), prodResponsable: text("prodResponsable"), calidadResponsable: text("calidadResponsable"),
+        departamento: text("departamento"), tipoInventario: text("tipoInventario"), material: text("material"),
+        modelo: text("modelo"), cliente: clientName(), oc: text("oc"),
+        cantidad: text("cantidad"), unidadCantidad: text("unidadCantidad"),
+        ancho: text("ancho"), alto: text("alto"), espesor: text("espesor"),
+        m2Totales: formatNumber(number(text("cantidad"))*number(text("ancho"))*number(text("alto"))/1e6,4),
+        kgTotales: formatNumber(number(text("cantidad"))*number(text("ancho"))*number(text("alto"))/1e6 * number(text("espesor"))*2.5,3),
+        causa: text("causa"), descripcion: text("descripcion"),
+        factura: text("factura"), pedido: text("pedido"), foliosEtiquetas: text("foliosEtiquetas")
       };
     }
-
-    function obtenerHuellaRegistro(){
-      return JSON.stringify(obtenerPayloadRegistro());
-    }
-
-    function guardarCacheRegistro(folio){
-      const record = {
-        folio: folio,
-        fingerprint: obtenerHuellaRegistro(),
-        savedAt: new Date().toISOString()
-      };
-      localStorage.setItem(CACHE_KEY, JSON.stringify(record));
-    }
-
-    function leerCacheRegistro(){
+    async function saveRecord() {
+      if (busySaving) { alert("El guardado está en curso, por favor espera."); return; }
+      if (printing) { alert("El proceso de impresión está en curso, por favor espera."); return; }
+      if (draft.status === "saved") { alert(`El reporte ya se guardó con folio ${draft.folio}. Usa «Imprimir PDF».`); return; }
+      try { validate(); } catch (err) { alert(err.message); return; }
+      const p = payload();
+      if (!confirm(`¿Confirmas declarar ${p.cantidad} ${p.unidadCantidad}, ${p.m2Totales} m² y ${p.kgTotales} kg como merma del cliente ${p.cliente}? Esta acción generará el folio oficial.`)) return;
+      busySaving = true;
+      draft.fields = getFields();
+      draft.status = "pending";
+      persist();
+      $("btnSave").disabled = true;
+      $("btnClear").disabled = true;
+      inputIds.forEach(id => { if ($(id)) $(id).disabled = true; });
+      $("fotos").disabled = true;
+      $("btnSave").textContent = "Guardando…";
+      stateMessage("Guardando en Google Sheets. No cierres esta ventana.");
       try {
-        const raw = localStorage.getItem(CACHE_KEY);
-        return raw ? JSON.parse(raw) : null;
-      } catch (e) {
-        return null;
+        const response = await fetch(APPS_SCRIPT_URL, {method:"POST", headers:{"Content-Type":"text/plain;charset=utf-8"}, body: JSON.stringify(p)});
+        if (!response.ok) throw Error(`Error HTTP ${response.status}`);
+        const res = await response.json();
+        if (!res.ok || !res.folio) throw Error(res.error || "El servidor no confirmó el folio.");
+        draft.status = "saved"; draft.folio = res.folio; draft.savedAt = Date.now();
+        persist(); setReadOnlySaved(true);
+        alert(`Registro guardado con folio ${res.folio}. Ya puedes imprimir el PDF.`);
+      } catch(err) {
+        // NO create a new requestId; a previous submission may have been saved despite network failure.
+        draft.status = "pending";
+        persist();
+        stateMessage("No se pudo confirmar el guardado. Pulsa «Guardar registro» para verificar/reintentar con el MISMO identificador. No limpies el formulario.");
+        alert(`No se pudo confirmar el registro: ${err.message}. Si el servidor sí lo guardó, al reintentar con el mismo identificador devolverá el mismo folio.`);
+      } finally {
+        busySaving = false;
+        if (draft.status !== "saved") {
+          inputIds.forEach(id => { if ($(id)) $(id).disabled = false; });
+          $("fotos").disabled = false;
+        }
+        $("btnSave").disabled = draft.status === "saved";
+        $("btnClear").disabled = false;
+        $("btnSave").textContent = "Guardar registro";
       }
     }
-
-    function usarRegistroCacheSiCoincide(){
-      const cache = leerCacheRegistro();
-      if (!cache) return null;
-      if (cache.fingerprint !== obtenerHuellaRegistro()) return null;
-      return cache;
-    }
-
-    async function guardarRegistroSiEsNecesario(){
+    function setPdfValue(id,value) { const el=$(id); if(el) el.textContent = value ?? ""; }
+    function fillPdf() {
       calculate();
-
-      const cache = usarRegistroCacheSiCoincide();
-      if (cache && cache.folio) {
-        folioAsignadoActual = cache.folio;
-        $("folio").value = cache.folio;
-        return { folio: cache.folio, reused: true };
+      const now = new Date();
+      setPdfValue("pdfFolio",draft.folio);
+      setPdfValue("pdfCreado",now.toLocaleString("es-MX"));
+      setPdfValue("pdfFechaSistema",now.toLocaleDateString("es-MX"));
+      const v = text("fechaEvento");
+      setPdfValue("p_fechaEvento",v ? v.split("-").reverse().join("/") : "");
+      for(const [out,source] of [
+        ["p_horaEvento","horaEvento"],["p_diaSemana","diaSemana"],["p_lugar","lugar"],
+        ["p_area","area"],["p_turno","turno"],["p_ubicacion","ubicacion"],
+        ["p_operador","operador"],["p_prodResponsable","prodResponsable"],
+        ["p_calidadResponsable","calidadResponsable"],["p_departamento","departamento"],
+        ["p_material","material"],["p_modelo","modelo"],["p_cantidad","cantidad"],
+        ["p_unidadCantidad","unidadCantidad"],["p_tipoInventario","tipoInventario"],
+        ["p_espesor","espesor"],["p_m2Totales","m2Totales"],["p_kgTotales","kgTotales"],
+        ["p_tipoCliente","tipoCliente"],["p_oc","oc"],["p_factura","factura"],
+        ["p_pedido","pedido"],["p_foliosEtiquetas","foliosEtiquetas"]
+      ]) setPdfValue(out,text(source));
+      setPdfValue("p_cliente",clientName());
+      setPdfValue("p_medida",`${text("ancho")} × ${text("alto")} mm`);
+      $("p_causa").textContent=text("causa");
+      $("p_descripcion").textContent=text("descripcion");
+      $("p_causa").style.whiteSpace = "pre-wrap";
+      $("p_descripcion").style.whiteSpace = "pre-wrap";
+      setPdfValue("sigProd",text("prodResponsable"));
+      setPdfValue("sigOperador",text("operador"));
+      setPdfValue("sigCalidad",text("calidadResponsable"));
+      const out = $("pdfPhotos"); out.innerHTML = "";
+      $("pdfPhotosEmpty").style.display = photosData.length ? "none" : "block";
+      photosData.forEach((photo,i)=>{
+        const wrap=document.createElement("div"); wrap.className="pdf-photo";
+        const img=document.createElement("img");img.src=photo.dataUrl; img.alt=`Fotografía ${i+1}`;
+        const cap=document.createElement("span");cap.textContent=`Fotografía ${i+1}: ${photo.name}`;
+        wrap.append(img,cap);out.appendChild(wrap);
+      });
+    }
+    function finishPrint() {
+      if (printFallbackTimer) clearTimeout(printFallbackTimer);
+      printFallbackTimer = null; printing = false;
+    }
+    function printPdf() {
+      if (busySaving || printing) { alert("El proceso de impresión está en curso, por favor espera."); return; }
+      if (draft?.status !== "saved" || !draft.folio) {
+        alert("Primero debes guardar el registro para obtener un folio oficial.");return;
       }
-
-      const folio = await solicitarFolioOficial();
-      folioAsignadoActual = folio;
-      $("folio").value = folio;
-      guardarCacheRegistro(folio);
-      return { folio: folio, reused: false };
+      printing = true;
+      try {
+        fillPdf();
+        // Some browsers don't fire afterprint; timeout only releases printing lock, never saves data.
+        printFallbackTimer = setTimeout(finishPrint, 10*60*1000);
+        setTimeout(()=> { try { window.print(); } catch (e) { finishPrint(); alert(e.message); } },150);
+      } catch(err) {finishPrint();alert("No se pudo preparar el PDF: " + err.message);}
     }
-
-    function escapeHtml(str){
-      return (str || "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#039;");
-    }
-
-    function nl2brSafe(str){
-      return escapeHtml(str).replace(/\n/g, "<br>");
-    }
-
-    function handlePhotos(files){
+    function handlePhotos(files) {
       photosData = [];
       $("photosPreview").innerHTML = "";
-      const list = Array.from(files || []);
-      if(!list.length) return;
-
-      list.forEach(file => {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          const entry = { name:file.name, type:file.type, dataUrl:e.target.result };
-          photosData.push(entry);
-
-          const card = document.createElement("div");
-          card.className = "photo-card";
-          card.innerHTML = `
-            <img src="${entry.dataUrl}" alt="${escapeHtml(file.name)}">
-            <div class="photo-meta">${escapeHtml(file.name)}</div>
-          `;
-          $("photosPreview").appendChild(card);
+      for(const file of Array.from(files||[])) {
+        const reader=new FileReader();
+        reader.onload = event => {
+          photosData.push({name:file.name,dataUrl:event.target.result});
+          const card=document.createElement("div");card.className="photo-card";
+          const img=document.createElement("img");img.src=event.target.result;img.alt=file.name;
+          const cap=document.createElement("div");cap.className="photo-meta";cap.textContent=file.name;
+          card.append(img,cap);$("photosPreview").appendChild(card);
         };
         reader.readAsDataURL(file);
-      });
-    }
-
-    function setPdfValue(id, value){
-      const el = $(id);
-      if(el) el.textContent = value || "";
-    }
-
-    function fillPdf(){
-      calculate();
-
-      const now = new Date();
-      const created = now.toLocaleString("es-MX");
-      const systemDate = now.toLocaleDateString("es-MX");
-
-      setPdfValue("pdfFolio", $("folio").value || "-");
-      setPdfValue("pdfCreado", created);
-      setPdfValue("pdfFechaSistema", systemDate);
-
-      setPdfValue("p_fechaEvento", formatDateForDisplay($("fechaEvento").value));
-      setPdfValue("p_horaEvento", $("horaEvento").value);
-      setPdfValue("p_diaSemana", $("diaSemana").value);
-      setPdfValue("p_lugar", $("lugar").value);
-      setPdfValue("p_area", $("area").value);
-      setPdfValue("p_turno", $("turno").value);
-      setPdfValue("p_ubicacion", $("ubicacion").value);
-
-      setPdfValue("p_operador", $("operador").value);
-      setPdfValue("p_prodResponsable", $("prodResponsable").value);
-      setPdfValue("p_calidadResponsable", $("calidadResponsable").value);
-      setPdfValue("p_departamento", $("departamento").value);
-
-      setPdfValue("p_material", $("material").value);
-      setPdfValue("p_modelo", $("modelo").value);
-      setPdfValue("p_cantidad", $("cantidad").value);
-      setPdfValue("p_unidadCantidad", $("unidadCantidad").value);
-      setPdfValue("p_tipoInventario", $("tipoInventario").value);
-      setPdfValue("p_medida", `${$("ancho").value || ""} × ${$("alto").value || ""} mm`.trim());
-      setPdfValue("p_espesor", $("espesor").value);
-      setPdfValue("p_m2Totales", $("m2Totales").value);
-      setPdfValue("p_kgTotales", $("kgTotales").value);
-
-      $("p_causa").innerHTML = nl2brSafe($("causa").value);
-      $("p_descripcion").innerHTML = nl2brSafe($("descripcion").value);
-
-      $("sigProd").textContent = $("prodResponsable").value;
-      $("sigOperador").textContent = $("operador").value;
-      $("sigCalidad").textContent = $("calidadResponsable").value;
-
-      const pdfPhotos = $("pdfPhotos");
-      pdfPhotos.innerHTML = "";
-      if(photosData.length){
-        $("pdfPhotosEmpty").style.display = "none";
-        photosData.forEach((photo, i) => {
-          const wrap = document.createElement("div");
-          wrap.className = "pdf-photo";
-          wrap.innerHTML = `
-            <img src="${photo.dataUrl}" alt="Fotografía ${i+1}">
-            <span>Fotografía ${i+1}: ${escapeHtml(photo.name)}</span>
-          `;
-          pdfPhotos.appendChild(wrap);
-        });
-      } else {
-        $("pdfPhotosEmpty").style.display = "block";
       }
     }
-
-    function clearForm(){
-      document.querySelectorAll("input, textarea, select").forEach(el => {
-        if(el.type === "file") el.value = "";
-        else if(el.classList.contains("readonly")) el.value = "";
-        else if(el.tagName === "SELECT") el.selectedIndex = 0;
-        else el.value = "";
-      });
-      photosData = [];
-      $("photosPreview").innerHTML = "";
-      folioAsignadoActual = "";
-      if ($("folio")) $("folio").value = "";
-      localStorage.removeItem(CACHE_KEY);
-      updateDay();
-      calculate();
+    function clearForm() {
+      if (busySaving || printing) { alert("Hay un proceso en curso, por favor espera."); return; }
+      if (draft?.status === "pending" && !confirm("El último guardado no se pudo confirmar. Limpiar podría dificultar recuperar el folio. ¿Deseas continuar?")) return;
+      if (draft?.status === "saved" && !confirm(`Se iniciará un NUEVO reporte. El folio ${draft.folio} seguirá guardado. ¿Continuar?`)) return;
+      inputIds.forEach(id => {const el=$(id); if(!el)return;el.disabled=false;el.value = el.tagName === "SELECT" ? (id === "unidadCantidad" ? "láminas" : "") : "";});
+      $("fotos").disabled=false;$("fotos").value="";photosData=[];$("photosPreview").innerHTML="";
+      updateClientOptions(); updateDay();calculate();newDraft();setReadOnlySaved(false);
     }
-
-    function loadDemo(){
-      $("fechaEvento").value = new Date().toISOString().slice(0,10);
-      $("horaEvento").value = "14:35";
-      $("lugar").value = "PLANTA 1";
-      $("area").value = "Corte";
-      $("ubicacion").value = "Mesa de corte 2";
-      $("turno").value = "Día";
-      $("operador").value = "Juan Pérez";
-      $("prodResponsable").value = "María González";
-      $("calidadResponsable").value = "Deniss González";
-      $("departamento").value = "Producción";
-      $("material").value = "Espejo plata";
-      $("modelo").value = "Lámina 2440 x 1830";
-      $("cantidad").value = "3";
-      $("unidadCantidad").value = "láminas";
-      $("tipoInventario").value = "Lámina de vidrio o espejo";
-      $("ancho").value = "2440";
-      $("alto").value = "1830";
-      $("espesor").value = "3";
-      $("causa").value = "Durante el manejo de la lámina en la mesa de corte, se presentó golpe en canto y la pieza se fracturó.";
-      $("descripcion").value = "Se detectó rotura de producto durante operación. El material quedó segregado para valoración administrativa y ajuste correspondiente.";
-      folioAsignadoActual = "";
-      if ($("folio")) $("folio").value = "";
-      localStorage.removeItem(CACHE_KEY);
-      updateDay();
-      calculate();
+    function loadDemo() {
+      if (draft?.status === "saved" || busySaving) return;
+      const vals = {fechaEvento:new Date().toLocaleDateString("en-CA"),horaEvento:"14:35",lugar:"PLANTA 1",area:"Corte",ubicacion:"Mesa de corte 2",turno:"Día",operador:"Juan Pérez",prodResponsable:"María González",calidadResponsable:"Deniss González",departamento:"Producción",material:"Espejo claro",modelo:"PEEC 3 MM SG",cantidad:"3",unidadCantidad:"láminas",tipoInventario:"Lámina de vidrio o espejo",ancho:"2440",alto:"1830",espesor:"3",tipoCliente:"Interno",cliente:"Procesados",causa:"Golpe en canto",descripcion:"Ejemplo para revisión. No guardar en producción.",oc:"",factura:"",pedido:"",foliosEtiquetas:""};
+      restoreFields(vals);onEdit();
     }
-
-    function safeLogo(imgId, fallbackId){
-      const img = $(imgId);
-      const fallback = $(fallbackId);
-      if(!img) return;
-      img.addEventListener("error", () => {
-        img.style.display = "none";
-        if(fallback) fallback.style.display = "block";
-      });
-      img.addEventListener("load", () => {
-        img.style.display = "block";
-        if(fallback) fallback.style.display = "none";
-      });
+    function safeLogo(imgId,fbId){
+      const img=$(imgId),fb=$(fbId);if(!img)return;
+      img.addEventListener("error",()=>{img.style.display="none";if(fb)fb.style.display="block";});
+      img.addEventListener("load",()=>{img.style.display="block";if(fb)fb.style.display="none";});
     }
-
-    document.addEventListener("DOMContentLoaded", () => {
-      safeLogo("appLogo","appLogoFallback");
-      safeLogo("pdfLogo","pdfLogoFallback");
-
-      $("fechaEvento").addEventListener("change", () => {
-        updateDay();
-        
-      });
-
-      
-      fieldsForCalc.forEach(id => $(id).addEventListener("input", () => {
-        calculate();
-        marcarCambioEnFormulario();
-      }));
-
-      [
-        "fechaEvento","horaEvento","diaSemana","lugar","area","ubicacion","turno",
-        "operador","prodResponsable","calidadResponsable","departamento",
-        "material","modelo","cantidad","unidadCantidad","tipoInventario",
-        "ancho","alto","espesor","causa","descripcion"
-      ].forEach(id => {
-        const el = $(id);
-        if (!el) return;
-        const eventName = (el.tagName === "SELECT" || el.type === "date" || el.type === "time") ? "change" : "input";
-        el.addEventListener(eventName, marcarCambioEnFormulario);
-      });
-
-      $("fotos").addEventListener("change", (e) => {
-        handlePhotos(e.target.files);
-        marcarCambioEnFormulario();
-      });
-      $("btnClear").addEventListener("click", clearForm);
-      $("btnDemo").addEventListener("click", loadDemo);
-      $("btnSave").addEventListener("click", async () => {
-        if (isSavingRecord || isGeneratingPdf) {
-          alert("El proceso está en curso, por favor espera.");
-          return;
-        }
-
-        const btn = $("btnSave");
-        try {
-          isSavingRecord = true;
-          btn.disabled = true;
-          btn.textContent = "Guardando registro...";
-
-          const result = await guardarRegistroSiEsNecesario();
-
-          if (result.reused) {
-            alert("Este registro ya fue guardado previamente. Puedes imprimir el PDF sin generar otro folio.");
-          } else {
-            alert("Registro guardado correctamente con folio " + result.folio + ".");
-          }
-        } catch (error) {
-          alert("Error al guardar el registro: " + error.message);
-          console.error(error);
-        } finally {
-          isSavingRecord = false;
-          btn.disabled = false;
-          btn.textContent = "Guardar registro";
-        }
-      });
-
-      $("btnPdf").addEventListener("click", async () => {
-        if (isSavingRecord || isGeneratingPdf) {
-          alert("El proceso está en curso, por favor espera.");
-          return;
-        }
-
-        try {
-          isGeneratingPdf = true;
-          calculate();
-
-          const cache = usarRegistroCacheSiCoincide();
-          if (!cache || !cache.folio) {
-            alert("Primero debes guardar el registro para generar el folio oficial antes de imprimir.");
-            return;
-          }
-
-          folioAsignadoActual = cache.folio;
-          $("folio").value = cache.folio;
-
-          fillPdf();
-          setTimeout(() => window.print(), 150);
-        } catch (error) {
-          alert("Error al preparar la impresión: " + error.message);
-          console.error(error);
-        } finally {
-          setTimeout(() => {
-            isGeneratingPdf = false;
-          }, 500);
-        }
-      });
-
-      const now = new Date();
-      $("fechaEvento").value = now.toISOString().slice(0,10);
-      $("horaEvento").value = now.toTimeString().slice(0,5);
-      updateDay();
-      calculate();
-      
+    document.addEventListener("DOMContentLoaded",()=>{
+      safeLogo("appLogo","appLogoFallback");safeLogo("pdfLogo","pdfLogoFallback");
+      $("fechaEvento").addEventListener("change",()=>{updateDay();onEdit();});
+      fieldsForCalc.forEach(id=>$(id).addEventListener("input",()=>{calculate();onEdit();}));
+      $("tipoCliente").addEventListener("change",()=>{updateClientOptions();onEdit();});
+      $("cliente").addEventListener("change",()=>{toggleOtherClient();onEdit();});
+      inputIds.filter(id=>!["fechaEvento","tipoCliente","cliente",...fieldsForCalc].includes(id))
+        .forEach(id=>$(id).addEventListener("input",onEdit));
+      $("fotos").addEventListener("change",e=>{handlePhotos(e.target.files);if (draft.status !== "saved") onEdit();});
+      $("btnSave").addEventListener("click",saveRecord);
+      $("btnPdf").addEventListener("click",printPdf);
+      $("btnClear").addEventListener("click",clearForm);
+      $("btnDemo").addEventListener("click",loadDemo);
+      window.addEventListener("afterprint",finishPrint);
+      draft = loadStored();
+      if (!draft) newDraft();
+      restoreFields(draft.fields || {});
+      if (draft.status === "saved") setReadOnlySaved(true);
+      else {
+        if (draft.status === "pending") stateMessage("Existe un intento de guardado sin confirmar. Vuelve a pulsar «Guardar registro» para consultar el mismo identificador y evitar duplicados.");
+        else setReadOnlySaved(false);
+      }
     });
   </script>
 </body>
